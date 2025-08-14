@@ -17,25 +17,25 @@ export default async function handler(req, res) {
   try {
     const body = req.body || {};
 
-    // --- Evento e identificação ---
-    const eventName = body.event || "CompletePayment"; // pode enviar "Purchase" se quiser
+    // Evento e identificação
+    const eventName = body.event || "CompletePayment"; // use "Purchase" se preferir
     const eventId = body.sale_id || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
-    // TikTok exige timestamp em string ISO 8601 (UTC). Se vier no payload, normaliza; senão, usa agora.
-    const ts =
-      body.timestamp ? new Date(body.timestamp).toISOString() : new Date().toISOString();
+    // TikTok exige ISO8601 em UTC
+    const timestamp = body.timestamp
+      ? new Date(body.timestamp).toISOString()
+      : new Date().toISOString();
 
-    // --- Dados do usuário (hash SHA-256 conforme política do TikTok) ---
+    // Dados do usuário (hash)
     const userEmailHashed = sha256LowerTrim(body.email);
     const phoneHashed = body.phone ? sha256LowerTrim(body.phone) : undefined;
 
-    // --- Valor da compra ---
-    // Se a Gumroad enviar em centavos, troque para: const value = (Number(body.price)||0)/100;
+    // Valor
     const rawPrice = typeof body.price === "number" ? body.price : Number(body.price);
     const value = Number.isFinite(rawPrice) ? rawPrice : 0;
     const currency = (body.currency || "USD").toUpperCase();
 
-    // --- Credenciais por variável de ambiente (não colocar no código) ---
+    // Credenciais
     const pixelCode = process.env.TIKTOK_PIXEL_ID;
     const accessToken = process.env.TIKTOK_ACCESS_TOKEN;
     if (!pixelCode || !accessToken) {
@@ -45,12 +45,15 @@ export default async function handler(req, res) {
       });
     }
 
-    // --- Monta payload para TikTok Events API ---
+    // Suporte a modo de teste: pelo body (test_event_code) OU variável de ambiente TIKTOK_TEST_EVENT_CODE
+    const testEventCode = body.test_event_code || process.env.TIKTOK_TEST_EVENT_CODE;
+
+    // Payload TikTok
     const tiktokPayload = {
       pixel_code: pixelCode,
       event: eventName,
       event_id: eventId,
-      timestamp: ts, // ISO 8601 string
+      timestamp,
       context: {
         page: {
           url: body.event_source_url || "https://www.excelflowpro.com/",
@@ -63,7 +66,7 @@ export default async function handler(req, res) {
           ip: body.ip_address,
           user_agent: body.user_agent,
         },
-        // Se você capturar o ttclid do clique, descomente e envie:
+        // Se capturar ttclid do clique, envie:
         // ad: { callback: body.ttclid },
       },
       properties: {
@@ -80,17 +83,19 @@ export default async function handler(req, res) {
       },
     };
 
-    const resp = await fetch(
-      "https://business-api.tiktok.com/open_api/v1.3/pixel/track/",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Access-Token": accessToken,
-        },
-        body: JSON.stringify(tiktokPayload),
-      }
-    );
+    // Anexa o test_event_code somente se existir
+    if (testEventCode) {
+      tiktokPayload.test_event_code = testEventCode;
+    }
+
+    const resp = await fetch("https://business-api.tiktok.com/open_api/v1.3/pixel/track/", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Access-Token": accessToken,
+      },
+      body: JSON.stringify(tiktokPayload),
+    });
 
     const data = await resp.json();
     return res.status(200).json({
@@ -101,8 +106,6 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     console.error("Erro no webhook TikTok:", err);
-    return res
-      .status(500)
-      .json({ ok: false, message: "Erro interno", error: String(err) });
+    return res.status(500).json({ ok: false, message: "Erro interno", error: String(err) });
   }
 }
